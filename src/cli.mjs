@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runCheck } from './check.mjs';
 import { convertInput } from './convert.mjs';
+import { runImport } from './import.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,15 +12,15 @@ const PACKAGE_ROOT = path.resolve(__dirname, '..');
 function getVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
-    return pkg.version || '0.1.0';
+    return pkg.version || '0.2.0';
   } catch {
-    return '0.1.0';
+    return '0.2.0';
   }
 }
 
 function printHelp() {
   console.log(`antigravity-mcp-setup v${getVersion()}
-Convert, validate, and fix MCP server configurations for Antigravity and Gemini CLI.
+Convert, import, validate, and fix MCP server configurations for Antigravity and Gemini CLI.
 
 Usage:
   agy-mcp-setup <command> [options]
@@ -29,12 +30,17 @@ Commands:
       Convert a \`claude mcp add ...\` CLI string or a Claude/Cursor JSON config
       file into Antigravity MCP JSON with resolved absolute binary paths.
 
-  check [config.json] [--timeout <ms>] [--fix]
-      Pre-flight test stdio MCP servers by sending a JSON-RPC initialize
-      request, checking executables, and flagging placeholder env vars.
-      Auto-detects ./.mcp.json, ~/.gemini/config/mcp_config.json, or
-      ~/.gemini/antigravity/mcp_config.json when no path is provided.
+  import [--from claude|cursor|vscode|all] [--out <file>] [--dry-run] [--force]
+      Auto-detect existing Claude Desktop, Cursor, and VS Code MCP configs,
+      resolve binary paths, and merge into your Antigravity config.
+
+  check [config.json] [--timeout <ms>] [--fix] [--json]
+      Pre-flight test stdio MCP servers (JSON-RPC initialize) and remote
+      HTTP/SSE servers (HEAD/GET reachability), check executables, and flag
+      placeholder env vars. Auto-detects ./.mcp.json,
+      ~/.gemini/config/mcp_config.json, or ~/.gemini/antigravity/mcp_config.json.
       Use --fix to rewrite bare command names to absolute paths in-place.
+      Use --json for machine-readable output.
 
   init-rule [--dir <path>]
       Copy the Antigravity MCP agent checklist rule into your workspace
@@ -45,9 +51,10 @@ Options:
   -v, --version    Show version number
 
 Examples:
+  agy-mcp-setup import --dry-run
   agy-mcp-setup convert "claude mcp add demo -e API_KEY=YOUR_KEY -- npx -y @modelcontextprotocol/server-everything"
-  agy-mcp-setup convert ~/Library/Application\\ Support/Claude/claude_desktop_config.json --out ~/.gemini/antigravity/mcp_config.json
   agy-mcp-setup check --fix
+  agy-mcp-setup check --json
   agy-mcp-setup init-rule
 `);
 }
@@ -97,7 +104,53 @@ function handleConvert(args) {
 }
 
 /**
- * Handle `check [config.json] [--timeout <ms>] [--fix]`.
+ * Handle `import [--from claude|cursor|vscode|all] [--out <file>] [--dry-run] [--force]`.
+ * @param {string[]} args
+ * @returns {number}
+ */
+function handleImport(args) {
+  let from = 'all';
+  let outFile;
+  let dryRun = false;
+  let force = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--from' || arg === '-f') {
+      from = args[++i];
+      if (!from) {
+        console.error('❌ Missing value after --from');
+        return 1;
+      }
+    } else if (arg.startsWith('--from=')) {
+      from = arg.slice('--from='.length);
+    } else if (arg === '--out' || arg === '-o') {
+      outFile = args[++i];
+      if (!outFile) {
+        console.error('❌ Missing file path after --out');
+        return 1;
+      }
+    } else if (arg.startsWith('--out=')) {
+      outFile = arg.slice('--out='.length);
+    } else if (arg === '--dry-run') {
+      dryRun = true;
+    } else if (arg === '--force') {
+      force = true;
+    } else if (arg === '-h' || arg === '--help') {
+      printHelp();
+      return 0;
+    } else {
+      console.error(`❌ Unknown option: ${arg}`);
+      return 1;
+    }
+  }
+
+  runImport({ from, outFile, dryRun, force });
+  return 0;
+}
+
+/**
+ * Handle `check [config.json] [--timeout <ms>] [--fix] [--json]`.
  * @param {string[]} args
  * @returns {Promise<number>}
  */
@@ -105,11 +158,14 @@ async function handleCheck(args) {
   let configPath;
   let timeoutMs = 5000;
   let fix = false;
+  let json = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--fix') {
       fix = true;
+    } else if (arg === '--json') {
+      json = true;
     } else if (arg === '--timeout' || arg === '-t') {
       const val = args[++i];
       const parsed = Number(val);
@@ -140,7 +196,10 @@ async function handleCheck(args) {
     }
   }
 
-  const report = await runCheck({ configPath, timeoutMs, fix });
+  const report = await runCheck({ configPath, timeoutMs, fix, json });
+  if (json) {
+    console.log(JSON.stringify(report.jsonReport, null, 2));
+  }
   return report.exitCode;
 }
 
@@ -207,6 +266,8 @@ export async function runCli(argv = process.argv.slice(2)) {
     switch (command) {
       case 'convert':
         return handleConvert(rest);
+      case 'import':
+        return handleImport(rest);
       case 'check':
       case 'doctor':
         return await handleCheck(rest);

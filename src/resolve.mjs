@@ -3,15 +3,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+const WINDOWS_EXTS = ['.cmd', '.exe', '.bat', ''];
+
 /**
  * Check whether a file path exists, is a regular file, and is executable.
+ * On Windows, checks regular file + readability since POSIX X_OK is not used.
  * @param {string} filePath
+ * @param {{ platform?: string }} [options]
  * @returns {boolean}
  */
-export function isExecutable(filePath) {
+export function isExecutable(filePath, options = {}) {
+  const platform = options.platform ?? process.platform;
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return false;
+    if (platform === 'win32') {
+      fs.accessSync(filePath, fs.constants.R_OK);
+      return true;
+    }
     fs.accessSync(filePath, fs.constants.X_OK);
     return true;
   } catch {
@@ -21,13 +30,14 @@ export function isExecutable(filePath) {
 
 /**
  * Collect candidate directories for binary resolution:
- * PATH entries + Homebrew + local bin + nvm node versions.
- * @param {{ env?: Record<string, string | undefined>, homeDir?: string }} [options]
+ * PATH entries + platform-specific common locations (Homebrew, local bin, nvm).
+ * @param {{ env?: Record<string, string | undefined>, homeDir?: string, platform?: string }} [options]
  * @returns {string[]}
  */
 export function getSearchPaths(options = {}) {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? os.homedir();
+  const platform = options.platform ?? process.platform;
   const seen = new Set();
   const dirs = [];
 
@@ -38,21 +48,33 @@ export function getSearchPaths(options = {}) {
     }
   };
 
+  const delimiter = platform === 'win32' ? ';' : path.delimiter;
+
   // 1. Current process PATH
-  if (env.PATH) {
-    for (const p of env.PATH.split(path.delimiter)) {
+  const pathVal = env.PATH ?? env.Path ?? '';
+  if (pathVal) {
+    for (const p of pathVal.split(delimiter)) {
       add(p);
     }
   }
 
-  // 2. Common macOS Homebrew & local bin paths
+  // 2. Current Node.js binary directory
+  add(path.dirname(process.execPath));
+
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    const localAppData = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+    add(path.join(appData, 'npm'));
+    add(path.join(localAppData, 'Programs', 'nodejs'));
+    add(path.join(homeDir, '.local', 'bin'));
+    return dirs;
+  }
+
+  // 3. Common macOS Homebrew & local bin paths
   add('/opt/homebrew/bin');
   add('/opt/homebrew/sbin');
   add('/usr/local/bin');
   add(path.join(homeDir, '.local', 'bin'));
-
-  // 3. Current Node.js binary directory (helpful when launched via nvm/fnm/volta)
-  add(path.dirname(process.execPath));
 
   // 4. nvm installed Node versions (newest first)
   const nvmVersionsDir = path.join(homeDir, '.nvm', 'versions', 'node');
@@ -79,10 +101,27 @@ export function getSearchPaths(options = {}) {
 }
 
 /**
+ * Pick the best candidate from `where` output on Windows, preferring .cmd/.exe shims.
+ * @param {string[]} lines
+ * @param {{ platform?: string }} [options]
+ * @returns {string | null}
+ */
+export function selectWindowsCandidate(lines, options = {}) {
+  const valid = lines.map((l) => l.trim()).filter((l) => l && isExecutable(l, options));
+  if (valid.length === 0) return null;
+
+  for (const ext of ['.cmd', '.exe', '.bat']) {
+    const match = valid.find((p) => p.toLowerCase().endsWith(ext));
+    if (match) return match;
+  }
+  return valid[0];
+}
+
+/**
  * Resolve a command name or path to an absolute executable path.
  * Returns null if the binary cannot be found or is not executable.
  * @param {string} command
- * @param {{ env?: Record<string, string | undefined>, homeDir?: string }} [options]
+ * @param {{ env?: Record<string, string | undefined>, homeDir?: string, platform?: string, execFileSyncFn?: typeof execFileSync }} [options]
  * @returns {string | null}
  */
 export function resolveBinary(command, options = {}) {
@@ -91,32 +130,58 @@ export function resolveBinary(command, options = {}) {
   const trimmed = command.trim();
   if (!trimmed) return null;
 
-  // If command contains a path separator, resolve directly
-  if (trimmed.includes('/') || trimmed.includes(path.sep)) {
+  const platform = options.platform ?? process.platform;
+  const execSyncFn = options.execFileSyncFn ?? execFileSync;
+
+  // If command contains a path separator or Windows drive prefix, resolve directly
+  const isPathLike =
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    (platform === 'win32' && /^[A-Za-z]:/.test(trimmed));
+
+  if (isPathLike) {
     const resolved = path.resolve(trimmed);
-    return isExecutable(resolved) ? resolved : null;
+    if (isExecutable(resolved, { platform })) return resolved;
+    if (platform === 'win32' && !/\.(cmd|exe|bat)$/i.test(resolved)) {
+      for (const ext of ['.cmd', '.exe', '.bat']) {
+        if (isExecutable(`${resolved}${ext}`, { platform })) {
+          return `${resolved}${ext}`;
+        }
+      }
+    }
+    return null;
   }
 
-  // Try `which` first using current environment
+  // Try `where` on Windows or `which` on POSIX
+  const lookupCmd = platform === 'win32' ? 'where' : 'which';
   try {
-    const out = execFileSync('which', [trimmed], {
+    const out = execSyncFn(lookupCmd, [trimmed], {
       encoding: 'utf8',
       env: options.env ?? process.env,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    const firstLine = out.split(/\r?\n/)[0]?.trim();
-    if (firstLine && isExecutable(firstLine)) {
-      return firstLine;
+    const lines = out.split(/\r?\n/);
+    if (platform === 'win32') {
+      const picked = selectWindowsCandidate(lines, { platform });
+      if (picked) return picked;
+    } else {
+      const firstLine = lines[0]?.trim();
+      if (firstLine && isExecutable(firstLine, { platform })) {
+        return firstLine;
+      }
     }
   } catch {
     // Fall through to manual search paths
   }
 
-  // Fallback across PATH + Homebrew + local bin + nvm
+  // Fallback across search paths
+  const exts = platform === 'win32' && !/\.(cmd|exe|bat)$/i.test(trimmed) ? WINDOWS_EXTS : [''];
   for (const dir of getSearchPaths(options)) {
-    const candidate = path.join(dir, trimmed);
-    if (isExecutable(candidate)) {
-      return candidate;
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${trimmed}${ext}`);
+      if (isExecutable(candidate, { platform })) {
+        return candidate;
+      }
     }
   }
 

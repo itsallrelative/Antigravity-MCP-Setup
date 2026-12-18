@@ -13,7 +13,7 @@ const INITIALIZE_REQUEST = {
     capabilities: {},
     clientInfo: {
       name: 'antigravity-mcp-setup',
-      version: '0.1.0',
+      version: '0.2.0',
     },
   },
 };
@@ -46,7 +46,7 @@ export function findPlaceholderEnvVars(envObj) {
 }
 
 /**
- * Truncate stderr output into a concise single-line or bounded snippet.
+ * Truncate stderr output into a concise single-line snippet.
  * @param {string} stderrText
  * @param {number} [maxLen]
  * @returns {string}
@@ -56,6 +56,71 @@ function formatStderrSnippet(stderrText, maxLen = 240) {
   if (!cleaned) return '';
   if (cleaned.length <= maxLen) return cleaned;
   return `${cleaned.slice(0, maxLen - 3)}...`;
+}
+
+/**
+ * Perform a lightweight HTTP/SSE reachability check using HEAD with fallback to GET.
+ * @param {string} url
+ * @param {Record<string, string> | undefined} headers
+ * @param {number} timeoutMs
+ * @returns {Promise<{ ok: boolean, status?: number, latencyMs: number, warning?: boolean, reason?: string }>}
+ */
+export async function probeRemoteServer(url, headers, timeoutMs = 5000) {
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const reqHeaders = headers && typeof headers === 'object' ? headers : undefined;
+
+  try {
+    let res = await fetch(url, {
+      method: 'HEAD',
+      headers: reqHeaders,
+      signal: controller.signal,
+    });
+
+    if (res.status === 405 || res.status === 501) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
+      }
+      res = await fetch(url, {
+        method: 'GET',
+        headers: reqHeaders,
+        signal: controller.signal,
+      });
+    }
+
+    // Cancel body immediately so SSE streams do not keep the connection open
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore
+    }
+
+    const latencyMs = Date.now() - start;
+
+    if (res.status >= 200 && res.status < 400) {
+      return { ok: true, status: res.status, latencyMs };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return { ok: true, status: res.status, latencyMs, warning: true };
+    }
+    return { ok: false, status: res.status, latencyMs, reason: `HTTP ${res.status}` };
+  } catch (err) {
+    const latencyMs = Date.now() - start;
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      latencyMs,
+      reason: isAbort
+        ? `Timed out after ${timeoutMs}ms`
+        : `Unreachable (${err?.cause?.code || err?.message || 'network error'})`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -180,7 +245,6 @@ export function probeStdioServer(command, args, env, cwd, timeoutMs = 5000) {
       }
     });
 
-    // Send initialize request
     try {
       child.stdin.write(`${JSON.stringify(INITIALIZE_REQUEST)}\n`);
     } catch (err) {
@@ -194,22 +258,51 @@ export function probeStdioServer(command, args, env, cwd, timeoutMs = 5000) {
   });
 }
 
+function buildJsonReport(configPath, results, fixes) {
+  let passed = 0;
+  let failed = 0;
+  let skipped = 0;
+
+  for (const r of results) {
+    if (r.status === 'passed') passed += 1;
+    else if (r.status === 'failed') failed += 1;
+    else if (r.status === 'skipped') skipped += 1;
+  }
+
+  return {
+    configPath,
+    passed,
+    failed,
+    skipped,
+    ...(fixes.length > 0 ? { fixes } : {}),
+    servers: results,
+  };
+}
+
 /**
  * Run pre-flight checks on an MCP config file.
  * @param {{
  *   configPath?: string,
  *   timeoutMs?: number,
  *   fix?: boolean,
+ *   json?: boolean,
  *   cwd?: string,
  *   homeDir?: string,
  *   log?: (line: string) => void,
  *   errorLog?: (line: string) => void
  * }} [options]
- * @returns {Promise<{ exitCode: number, configPath: string | null, results: any[], fixes: Array<{ name: string, from: string, to: string }> }>}
+ * @returns {Promise<{
+ *   exitCode: number,
+ *   configPath: string | null,
+ *   results: any[],
+ *   fixes: Array<{ name: string, from: string, to: string }>,
+ *   jsonReport: { configPath: string | null, passed: number, failed: number, skipped: number, servers: any[] }
+ * }>}
  */
 export async function runCheck(options = {}) {
-  const log = options.log ?? ((line) => console.log(line));
-  const errorLog = options.errorLog ?? ((line) => console.error(line));
+  const jsonMode = Boolean(options.json);
+  const log = jsonMode ? () => {} : (options.log ?? ((line) => console.log(line)));
+  const errorLog = jsonMode ? () => {} : (options.errorLog ?? ((line) => console.error(line)));
   const timeoutMs = options.timeoutMs ?? 5000;
   const fix = Boolean(options.fix);
 
@@ -223,12 +316,14 @@ export async function runCheck(options = {}) {
     for (const p of searched) {
       errorLog(`   - ${p}`);
     }
-    return { exitCode: 1, configPath: null, results: [], fixes: [] };
+    const jsonReport = buildJsonReport(null, [], []);
+    return { exitCode: 1, configPath: null, results: [], fixes: [], jsonReport };
   }
 
   if (!fs.existsSync(targetPath)) {
     errorLog(`❌ Config file not found: ${targetPath}`);
-    return { exitCode: 1, configPath: targetPath, results: [], fixes: [] };
+    const jsonReport = buildJsonReport(targetPath, [], []);
+    return { exitCode: 1, configPath: targetPath, results: [], fixes: [], jsonReport };
   }
 
   log(`Checking MCP config: ${targetPath}`);
@@ -238,13 +333,15 @@ export async function runCheck(options = {}) {
     parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
   } catch (err) {
     errorLog(`❌ Failed to parse JSON in ${targetPath}: ${err.message}`);
-    return { exitCode: 1, configPath: targetPath, results: [], fixes: [] };
+    const jsonReport = buildJsonReport(targetPath, [], []);
+    return { exitCode: 1, configPath: targetPath, results: [], fixes: [], jsonReport };
   }
 
   const servers = parsed?.mcpServers;
   if (!servers || typeof servers !== 'object' || Object.keys(servers).length === 0) {
     log('ℹ️  No servers configured in mcpServers.');
-    return { exitCode: 0, configPath: targetPath, results: [], fixes: [] };
+    const jsonReport = buildJsonReport(targetPath, [], []);
+    return { exitCode: 0, configPath: targetPath, results: [], fixes: [], jsonReport };
   }
 
   // Apply --fix before probing so checks run against the fixed paths
@@ -254,7 +351,7 @@ export async function runCheck(options = {}) {
       if (!entry || typeof entry !== 'object' || typeof entry.command !== 'string') continue;
       const original = entry.command.trim();
       if (!original) continue;
-      const isBare = !original.includes('/') && !original.includes(path.sep);
+      const isBare = !original.includes('/') && !original.includes('\\') && !original.includes(path.sep);
       if (isBare) {
         const resolved = resolveBinary(original);
         if (resolved && resolved !== original) {
@@ -276,11 +373,50 @@ export async function runCheck(options = {}) {
   for (const [name, entry] of Object.entries(servers)) {
     if (!entry || typeof entry !== 'object') continue;
 
-    // Skip HTTP/SSE remote servers (no `command`)
+    // Handle remote HTTP/SSE servers (no `command`, has `url` / `httpUrl` / `serverUrl`)
     if (!entry.command) {
-      const target = entry.url || entry.serverUrl || 'remote endpoint';
-      log(`⏭  ${name}: skipped remote server (${target})`);
-      results.push({ name, status: 'skipped' });
+      const remoteUrl = entry.url || entry.httpUrl || entry.serverUrl;
+      if (!remoteUrl) {
+        log(`⏭  ${name}: skipped (no command or url)`);
+        results.push({ name, type: 'unknown', status: 'skipped' });
+        continue;
+      }
+
+      const probe = await probeRemoteServer(String(remoteUrl), entry.headers, timeoutMs);
+      if (probe.ok && probe.warning) {
+        log(`⚠️  ${name}: HTTP ${probe.status} — check auth header (${probe.latencyMs}ms)`);
+        results.push({
+          name,
+          type: 'http',
+          url: String(remoteUrl),
+          status: 'passed',
+          httpStatus: probe.status,
+          warning: 'check auth header',
+          latencyMs: probe.latencyMs,
+        });
+      } else if (probe.ok) {
+        log(`✅ ${name}: reachable (HTTP ${probe.status}, ${probe.latencyMs}ms)`);
+        results.push({
+          name,
+          type: 'http',
+          url: String(remoteUrl),
+          status: 'passed',
+          httpStatus: probe.status,
+          latencyMs: probe.latencyMs,
+        });
+      } else {
+        hasFailure = true;
+        log(`❌ ${name}: ${probe.reason} (${probe.latencyMs}ms)`);
+        results.push({
+          name,
+          type: 'http',
+          url: String(remoteUrl),
+          status: 'failed',
+          ...(probe.status !== undefined ? { httpStatus: probe.status } : {}),
+          reason: probe.reason,
+          latencyMs: probe.latencyMs,
+        });
+      }
       continue;
     }
 
@@ -297,7 +433,7 @@ export async function runCheck(options = {}) {
       hasFailure = true;
       const reason = `Binary not found or not executable: "${cmd}"`;
       log(`❌ ${name}: ${reason}`);
-      results.push({ name, status: 'failed', reason });
+      results.push({ name, type: 'stdio', status: 'failed', reason });
       continue;
     }
 
@@ -308,7 +444,14 @@ export async function runCheck(options = {}) {
     const probe = await probeStdioServer(resolvedCmd, args, env, cwd, timeoutMs);
     if (probe.ok) {
       log(`✅ ${name}: ${probe.serverName} (${probe.latencyMs}ms)`);
-      results.push({ name, status: 'passed', latencyMs: probe.latencyMs, serverName: probe.serverName });
+      results.push({
+        name,
+        type: 'stdio',
+        status: 'passed',
+        latencyMs: probe.latencyMs,
+        serverName: probe.serverName,
+        ...(envWarnings.length > 0 ? { envWarnings } : {}),
+      });
     } else {
       hasFailure = true;
       log(`❌ ${name}: ${probe.reason}`);
@@ -317,17 +460,22 @@ export async function runCheck(options = {}) {
       }
       results.push({
         name,
+        type: 'stdio',
         status: 'failed',
         reason: probe.reason,
         stderr: probe.stderr,
+        ...(envWarnings.length > 0 ? { envWarnings } : {}),
       });
     }
   }
+
+  const jsonReport = buildJsonReport(targetPath, results, fixes);
 
   return {
     exitCode: hasFailure ? 1 : 0,
     configPath: targetPath,
     results,
     fixes,
+    jsonReport,
   };
 }
