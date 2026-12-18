@@ -26,6 +26,10 @@
     "developer-tools"
   ],
   "license": "MIT",
+  "author": {
+    "name": "KC Dev Company",
+    "url": "https://kcdevcompany.com/"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/itsallrelative/Antigravity-MCP-Setup.git"

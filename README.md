@@ -121,3 +121,7 @@ Contributions are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelin
 ## License
 
 [MIT](./LICENSE) © 2026
+
+---
+
+Maintained by [KC Dev Company](https://kcdevcompany.com/) — custom software, web apps, and workflow automation in Kansas City. Also check out [mcp-budget](https://github.com/itsallrelative/mcp-budget).
