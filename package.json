@@ -1,6 +1,7 @@
 {
   "name": "antigravity-mcp-setup",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "mcpName": "io.github.itsallrelative/antigravity-mcp-setup",
   "description": "Zero-dependency CLI toolkit to convert, validate, and fix MCP server configurations for Antigravity and Gemini CLI.",
   "type": "module",
   "bin": {
@@ -39,6 +40,7 @@
     "templates/",
     "rules/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "server.json"
   ]
 }

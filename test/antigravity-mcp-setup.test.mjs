@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -12,6 +12,7 @@ import { detectConfigPath, getDefaultConfigPaths } from '../src/config-path.mjs'
 import { convertInput, parseClaudeCliString, tokenizeShellArgs } from '../src/convert.mjs';
 import { getImportSources, runImport } from '../src/import.mjs';
 import { isExecutable, resolveBinary, selectWindowsCandidate } from '../src/resolve.mjs';
+import { handleJsonRpcMessage } from '../src/server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -429,5 +430,141 @@ describe('CLI binary & init-rule', () => {
     assert.equal(fs.existsSync(copied), true);
 
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+});
+
+describe('MCP server (serve)', () => {
+  it('handles MCP lifecycle, tools/list, and tool calls via handleJsonRpcMessage', async () => {
+    const initRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05' },
+    });
+    assert.equal(initRes.result.protocolVersion, '2024-11-05');
+    assert.equal(initRes.result.serverInfo.name, 'antigravity-mcp-setup');
+    assert.equal(initRes.result.serverInfo.version, '0.3.0');
+
+    const notifRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
+    assert.equal(notifRes, null);
+
+    const pingRes = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'ping' });
+    assert.deepEqual(pingRes.result, {});
+
+    const listRes = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    assert.deepEqual(
+      listRes.result.tools.map((t) => t.name),
+      ['mcp_check', 'mcp_fix_paths', 'mcp_convert', 'mcp_import']
+    );
+
+    // mcp_convert success & error
+    const convRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'mcp_convert',
+        arguments: { input: 'claude mcp add demo -- node /tmp/s.mjs' },
+      },
+    });
+    const convParsed = JSON.parse(convRes.result.content[0].text);
+    assert.ok(path.isAbsolute(convParsed.mcpServers.demo.command));
+
+    const convErr = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'mcp_convert', arguments: {} },
+    });
+    assert.equal(convErr.result.isError, true);
+
+    // mcp_fix_paths + mcp_check
+    const tmp = makeTempDir();
+    const cfgPath = path.join(tmp, '.mcp.json');
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        mcpServers: { starter: { command: 'node', args: [TEMPLATE_SERVER] } },
+      })
+    );
+
+    const fixRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'mcp_fix_paths', arguments: { configPath: cfgPath } },
+    });
+    const fixParsed = JSON.parse(fixRes.result.content[0].text);
+    assert.equal(fixParsed.fixes.length, 1);
+    assert.equal(fixParsed.passed, 1);
+
+    const checkRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'mcp_check', arguments: { configPath: cfgPath } },
+    });
+    const checkParsed = JSON.parse(checkRes.result.content[0].text);
+    assert.equal(checkParsed.passed, 1);
+
+    // mcp_import defaults dryRun=true
+    const importRes = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'mcp_import', arguments: { from: 'vscode', outPath: cfgPath } },
+    });
+    const importParsed = JSON.parse(importRes.result.content[0].text);
+    assert.equal(importParsed.dryRun, true);
+
+    // Unknown method / tool
+    const unknownMethod = await handleJsonRpcMessage({ jsonrpc: '2.0', id: 9, method: 'nope' });
+    assert.equal(unknownMethod.error.code, -32601);
+
+    const unknownTool = await handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'unknown_tool', arguments: {} },
+    });
+    assert.equal(unknownTool.error.code, -32601);
+
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('runs `agy-mcp-setup serve` over stdio with clean JSON-RPC', async () => {
+    const child = spawn(process.execPath, [CLI_BIN, 'serve'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    const lines = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line) lines.push(JSON.parse(line));
+      }
+    });
+
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })}\n`
+    );
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+    child.stdin.end();
+
+    const exitCode = await new Promise((resolve) => child.on('exit', resolve));
+    assert.equal(exitCode, 0);
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0].id, 1);
+    assert.equal(lines[0].result.serverInfo.name, 'antigravity-mcp-setup');
+    assert.equal(lines[1].id, 2);
+    assert.equal(lines[1].result.tools.length, 4);
   });
 });

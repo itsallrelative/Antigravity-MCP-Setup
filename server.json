@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.itsallrelative/antigravity-mcp-setup",
+  "description": "MCP server & CLI to import, convert, fix PATH issues, and test stdio/remote MCP configs.",
+  "version": "0.3.0",
+  "repository": {
+    "url": "https://github.com/itsallrelative/Antigravity-MCP-Setup",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "antigravity-mcp-setup",
+      "version": "0.3.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "serve"
+        }
+      ]
+    }
+  ]
+}

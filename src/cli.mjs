@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runCheck } from './check.mjs';
 import { convertInput } from './convert.mjs';
 import { runImport } from './import.mjs';
+import { startServer } from './server.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,6 +46,10 @@ Commands:
   init-rule [--dir <path>]
       Copy the Antigravity MCP agent checklist rule into your workspace
       (default: .agents/rules).
+
+  serve
+      Start a zero-dependency stdio MCP server exposing mcp_check,
+      mcp_fix_paths, mcp_convert, and mcp_import as MCP tools.
 
 Options:
   -h, --help       Show this help message
@@ -273,6 +278,8 @@ export async function runCli(argv = process.argv.slice(2)) {
         return await handleCheck(rest);
       case 'init-rule':
         return handleInitRule(rest);
+      case 'serve':
+        return await startServer();
       default:
         console.error(`❌ Unknown command: "${command}"\n`);
         printHelp();
