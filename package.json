@@ -4,8 +4,8 @@
   "description": "Zero-dependency CLI toolkit to convert, validate, and fix MCP server configurations for Antigravity and Gemini CLI.",
   "type": "module",
   "bin": {
-    "antigravity-mcp-setup": "./bin/agy-mcp-setup.mjs",
-    "agy-mcp-setup": "./bin/agy-mcp-setup.mjs"
+    "antigravity-mcp-setup": "bin/agy-mcp-setup.mjs",
+    "agy-mcp-setup": "bin/agy-mcp-setup.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -25,6 +25,14 @@
     "developer-tools"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itsallrelative/Antigravity-MCP-Setup.git"
+  },
+  "homepage": "https://github.com/itsallrelative/Antigravity-MCP-Setup#readme",
+  "bugs": {
+    "url": "https://github.com/itsallrelative/Antigravity-MCP-Setup/issues"
+  },
   "files": [
     "bin/",
     "src/",

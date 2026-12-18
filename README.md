@@ -5,7 +5,7 @@
 **Stop fighting silent MCP crashes in Antigravity and Gemini CLI.**
 Convert Claude/Cursor/VS Code MCP configs, fix broken `PATH` errors, and test every server from your terminal before restarting your IDE. **Zero dependencies.**
 
-![antigravity-mcp-setup demo](./docs/demo.gif)
+![antigravity-mcp-setup demo](https://raw.githubusercontent.com/itsallrelative/Antigravity-MCP-Setup/main/docs/demo.gif)
 
 ## Why does this exist?
 
