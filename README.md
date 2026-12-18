@@ -2,7 +2,26 @@
 
 [![CI](https://github.com/itsallrelative/Antigravity-MCP-Setup/actions/workflows/ci.yml/badge.svg)](https://github.com/itsallrelative/Antigravity-MCP-Setup/actions/workflows/ci.yml)
 
-Convert Claude/Cursor/VS Code MCP configs to Antigravity, fix `PATH` issues, and test stdio & remote servers before restarting your IDE. Zero dependencies.
+**Stop fighting silent MCP crashes in Antigravity and Gemini CLI.**
+Convert Claude/Cursor/VS Code MCP configs, fix broken `PATH` errors, and test every server from your terminal before restarting your IDE. **Zero dependencies.**
+
+![antigravity-mcp-setup demo](./docs/demo.gif)
+
+## Why does this exist?
+
+- **Copy-paste mismatch:** Most MCP server READMEs give you a `claude mcp add ...` command or a `claude_desktop_config.json` snippet, not the JSON format Antigravity expects.
+- **Silent `PATH` failures in GUI-launched IDEs:** Bare commands like `npx`, `uvx`, or `python3` work in your terminal but fail silently when Antigravity launches without your interactive shell `PATH`.
+- **Blind debugging:** Instead of restarting your IDE repeatedly to guess why a server isn't showing up, you can test the JSON-RPC `initialize` handshake and inspect `stderr` directly in your terminal.
+
+## What, When, & Where
+
+- **What it does:** Imports existing MCP configs, converts `claude mcp add` CLI snippets, resolves bare binaries to absolute paths, and pre-flight checks both stdio and remote HTTP/SSE servers.
+- **When to use it:**
+  - **Migrating** from Claude Desktop, Cursor, or VS Code to Antigravity / Gemini CLI (`import`)
+  - **Adding a new server** from a Claude-first README (`convert`)
+  - **Debugging** a server that fails to load or has placeholder env vars (`check --fix`)
+  - **CI & agent workflows** needing machine-readable server health checks (`check --json`)
+- **Where it works:** macOS, Linux, and Windows (`where` + `.cmd`/`.exe` shims) with Node.js >= 20 via `npx` — zero runtime dependencies.
 
 ## Quickstart
 
@@ -95,9 +114,9 @@ npx antigravity-mcp-setup init-rule
 npx antigravity-mcp-setup init-rule --dir .agents/rules
 ```
 
-## Demo
+## Contributing
 
-> _Placeholder: 10-second terminal GIF showing `import`, `convert`, `check --fix`, and `check` passing._
+Contributions are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelines on local setup, zero-dependency rules, and reporting broken configs.
 
 ## License
 
