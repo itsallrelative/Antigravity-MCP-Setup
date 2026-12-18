@@ -124,4 +124,4 @@ Contributions are welcome! See [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelin
 
 ---
 
-Maintained by [KC Dev Company](https://kcdevcompany.com/) — custom software, web apps, and workflow automation in Kansas City. Also check out [mcp-budget](https://github.com/itsallrelative/mcp-budget).
+Maintained by [KC Dev Company](https://kcdevcompany.com/tools) — open-source developer tooling, custom software, and workflow automation in Kansas City. Also check out [antigravity-mcp-setup](https://github.com/itsallrelative/Antigravity-MCP-Setup) · [mcp-budget](https://github.com/itsallrelative/mcp-budget) · [agy-quota](https://github.com/itsallrelative/agy-quota).
